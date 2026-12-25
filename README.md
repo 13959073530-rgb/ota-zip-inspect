@@ -25,6 +25,10 @@ python -m unittest -v
 
 ## 排查下载损坏
 
+先运行 `python ota_inspect.py update.zip --check-size --json`，快速比对 `payload_properties.txt` 中的 `FILE_SIZE` 和 ZIP 目录记录的 payload 未压缩大小。匹配时新增 `declared_payload_bytes` 字段。属性文件超过 64 KiB、字段缺失、重复、格式错误或大小不一致时退出码为 2。此选项仅适用于包含这两个文件的包。
+
+这一步只比较两处记录，无法发现等长的内容损坏。可以和 `--check-crc` 一起使用，先核对大小再检查全部条目。
+
 默认只检查结构。如需排查文件传输错误，添加 `--check-crc`。程序会在内存中分块读取所有条目，成功后输出 `crc_ok: true`。检查大文件需要更长时间，请仅对来源可信且大小合理的包执行完整检查。发现 CRC 不匹配或压缩数据损坏时退出码为 2。
 
 ## 使用边界

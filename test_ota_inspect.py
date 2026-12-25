@@ -16,6 +16,36 @@ def sample(*entries):
 
 
 class OtaTests(unittest.TestCase):
+    payload = b"CrAU" + struct.pack(">QQI", 2, 3, 0) + b"abc"
+
+    def test_size_with_bom_and_crlf(self):
+        props = b"\xef\xbb\xbfFILE_SIZE=27\r\nOTHER=1\r\n"
+        data = sample((PAYLOAD, self.payload), (PROPS, props))
+        result = inspect_zip(data, check_size=True, check_crc=True)
+        self.assertEqual(result["declared_payload_bytes"], result["payload_bytes"])
+        self.assertTrue(result["crc_ok"])
+
+    def test_size_mismatch_is_opt_in(self):
+        data = sample((PAYLOAD, self.payload), (PROPS, b"FILE_SIZE=999"))
+        self.assertEqual(inspect_zip(data)["layout"], "payload")
+        with self.assertRaisesRegex(ValueError, "999.*27"):
+            inspect_zip(data, check_size=True)
+
+    def test_invalid_properties(self):
+        for raw in (b"", b"FILE_SIZE=-1", b"FILE_SIZE=27\nFILE_SIZE=27",
+                    b"FILE_SIZE=2.7", b"FILE_SIZE", b"FILE_SIZE=" + b"0" * 5000):
+            with self.subTest(raw=raw[:40]), self.assertRaisesRegex(ValueError, "FILE_SIZE"):
+                inspect_zip(sample((PAYLOAD, self.payload), (PROPS, raw)), check_size=True)
+
+    def test_properties_limit(self):
+        with self.assertRaisesRegex(ValueError, "64 KiB"):
+            inspect_zip(sample((PAYLOAD, self.payload), (PROPS, b"x" * 65537)), check_size=True)
+
+    def test_size_requires_both_entries(self):
+        for entry in ((PAYLOAD, self.payload), (PROPS, b"FILE_SIZE=27")):
+            with self.assertRaisesRegex(ValueError, "大小核对"):
+                inspect_zip(sample(entry), check_size=True)
+
     def test_v2(self):
         header = b"CrAU" + struct.pack(">QQI", 2, 3, 2)
         result = inspect_zip(sample((PAYLOAD, header + b"abcxy"), (PROPS, b"")))

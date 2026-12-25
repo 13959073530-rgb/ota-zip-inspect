@@ -13,20 +13,50 @@ META = "META-INF/com/android/metadata"
 SCRIPT = "META-INF/com/google/android/updater-script"
 
 
-def inspect_zip(source, *, check_crc=False):
+def check_payload_size(archive):
+    """Compare the declared FILE_SIZE with the uncompressed ZIP entry size."""
+    limit = 64 * 1024
+    with archive.open(PROPS) as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("payload_properties.txt 超出 64 KiB 检查上限")
+    declared = None
+    for line in raw.decode("utf-8-sig").splitlines():
+        name, sep, value = line.partition("=")
+        if name.strip() != "FILE_SIZE":
+            continue
+        if declared is not None:
+            raise ValueError("FILE_SIZE 重复")
+        value = value.strip()
+        if not sep or not value.isascii() or not value.isdecimal() or len(value) > 20:
+            raise ValueError("FILE_SIZE 应为最多 20 位的十进制字节数")
+        declared = int(value)
+    if declared is None:
+        raise ValueError("属性文件中缺少 FILE_SIZE")
+    actual = archive.getinfo(PAYLOAD).file_size
+    if declared != actual:
+        raise ValueError(f"FILE_SIZE 声明为 {declared} 字节，ZIP 条目记录为 {actual} 字节")
+    return declared
+
+
+def inspect_zip(source, *, check_crc=False, check_size=False):
     try:
-        return _inspect_zip(source, check_crc)
+        return _inspect_zip(source, check_crc, check_size)
     except (zlib.error, lzma.LZMAError, EOFError, zipfile.BadZipFile) as exc:
         raise ValueError("ZIP 目录、压缩数据或 CRC 校验异常") from exc
 
 
-def _inspect_zip(source, check_crc):
+def _inspect_zip(source, check_crc, check_size):
     with zipfile.ZipFile(source) as archive:
         names = archive.namelist()
         for name in (PAYLOAD, PROPS, META, SCRIPT):
             if names.count(name) > 1:
                 raise ValueError("关键条目重复：" + name)
         result = {"metadata": META in names, "properties": PROPS in names}
+        if check_size:
+            if PAYLOAD not in names or PROPS not in names:
+                raise ValueError("大小核对需要 payload.bin 和 payload_properties.txt")
+            result["declared_payload_bytes"] = check_payload_size(archive)
         if check_crc:
             if archive.testzip() is not None:
                 raise ValueError("ZIP 条目读取或 CRC 校验失败")
@@ -59,9 +89,10 @@ def main():
     parser.add_argument("zipfile")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--check-crc", action="store_true", help="read all entries and check ZIP CRCs")
+    parser.add_argument("--check-size", action="store_true", help="compare FILE_SIZE with the ZIP directory")
     args = parser.parse_args()
     try:
-        result = inspect_zip(args.zipfile, check_crc=args.check_crc)
+        result = inspect_zip(args.zipfile, check_crc=args.check_crc, check_size=args.check_size)
     except (OSError, EOFError, RuntimeError, ValueError, zipfile.BadZipFile) as exc:
         parser.error(str(exc))
     if args.json:
