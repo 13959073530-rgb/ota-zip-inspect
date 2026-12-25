@@ -47,5 +47,26 @@ class OtaTests(unittest.TestCase):
             inspect_zip(data)
 
     def test_not_zip(self):
-        with self.assertRaises(zipfile.BadZipFile):
+        with self.assertRaisesRegex(ValueError, "ZIP"):
             inspect_zip(io.BytesIO(b"not a zip"))
+
+    def test_crc_success(self):
+        self.assertTrue(inspect_zip(sample((SCRIPT, b"demo")), check_crc=True)["crc_ok"])
+
+    def test_crc_outside_header(self):
+        header = b"CrAU" + struct.pack(">QQI", 2, 1, 0)
+        data = sample((PAYLOAD, header + b"x" * 9000 + b"end-marker")).getvalue()
+        broken = io.BytesIO(data.replace(b"end-marker", b"bad-marker"))
+        self.assertNotIn("crc_ok", inspect_zip(broken))
+        with self.assertRaisesRegex(ValueError, "CRC"):
+            inspect_zip(broken, check_crc=True)
+
+    def test_bad_deflate_block(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(PAYLOAD, b"CrAU" * 50)
+        data = bytearray(buf.getvalue())
+        name_len, extra_len = struct.unpack_from("<HH", data, 26)
+        data[30 + name_len + extra_len] |= 0b110
+        with self.assertRaisesRegex(ValueError, "压缩数据"):
+            inspect_zip(io.BytesIO(data))

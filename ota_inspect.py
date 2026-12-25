@@ -4,6 +4,8 @@ import json
 import struct
 import sys
 import zipfile
+import zlib
+import lzma
 
 PAYLOAD = "payload.bin"
 PROPS = "payload_properties.txt"
@@ -11,13 +13,24 @@ META = "META-INF/com/android/metadata"
 SCRIPT = "META-INF/com/google/android/updater-script"
 
 
-def inspect_zip(source):
+def inspect_zip(source, *, check_crc=False):
+    try:
+        return _inspect_zip(source, check_crc)
+    except (zlib.error, lzma.LZMAError, EOFError, zipfile.BadZipFile) as exc:
+        raise ValueError("ZIP 目录、压缩数据或 CRC 校验异常") from exc
+
+
+def _inspect_zip(source, check_crc):
     with zipfile.ZipFile(source) as archive:
         names = archive.namelist()
         for name in (PAYLOAD, PROPS, META, SCRIPT):
             if names.count(name) > 1:
                 raise ValueError("关键条目重复：" + name)
         result = {"metadata": META in names, "properties": PROPS in names}
+        if check_crc:
+            if archive.testzip() is not None:
+                raise ValueError("ZIP 条目读取或 CRC 校验失败")
+            result["crc_ok"] = True
         if PAYLOAD not in names:
             result["layout"] = "legacy-script" if SCRIPT in names else "unknown"
             return result
@@ -45,9 +58,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("zipfile")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--check-crc", action="store_true", help="read all entries and check ZIP CRCs")
     args = parser.parse_args()
     try:
-        result = inspect_zip(args.zipfile)
+        result = inspect_zip(args.zipfile, check_crc=args.check_crc)
     except (OSError, EOFError, RuntimeError, ValueError, zipfile.BadZipFile) as exc:
         parser.error(str(exc))
     if args.json:
